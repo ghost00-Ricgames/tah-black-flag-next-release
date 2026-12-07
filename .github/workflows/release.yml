@@ -1,0 +1,52 @@
+name: Build and publish Foundry distribution
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out distribution files
+        uses: actions/checkout@v5
+      - name: Validate JavaScript syntax
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: |
+          set -euo pipefail
+          for file in src/*.mjs; do node --check "$file"; done
+      - name: Build and verify Foundry package
+        run: |
+          python3 scripts/package.py
+          python3 scripts/verify_package.py
+      - name: Upload verification artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: foundry-installable-package
+          path: dist/tah-black-flag-next.zip
+          if-no-files-found: error
+      - name: Publish release and versioned ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$(python3 -c 'import json; print(json.load(open("module.json"))["version"])')"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists. Increment the module version before publishing updates."
+            exit 1
+          fi
+          options=()
+          if [[ "$tag" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$tag" dist/tah-black-flag-next.zip module.json \
+            --target "$GITHUB_SHA" \
+            --title "Token Action HUD — Black Flag Next $tag" \
+            --notes-file README.md \
+            "${options[@]}"
+          echo "Published manifest: https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/module.json"
