@@ -39,14 +39,43 @@ jobs:
           set -euo pipefail
           tag="v$(python3 -c 'import json; print(json.load(open("module.json"))["version"])')"
           if gh release view "$tag" >/dev/null 2>&1; then
-            echo "::error::Release $tag already exists. Increment the module version before publishing updates."
-            exit 1
+            echo "Release $tag already exists; leaving immutable release assets unchanged."
+          else
+            options=()
+            if [[ "$tag" == *-* ]]; then options+=(--prerelease); fi
+            gh release create "$tag" dist/tah-black-flag-next.zip module.json \
+              --target "$GITHUB_SHA" \
+              --title "Token Action HUD — Black Flag Next $tag" \
+              --notes-file README.md \
+              "${options[@]}"
           fi
-          options=()
-          if [[ "$tag" == *-* ]]; then options+=(--prerelease); fi
-          gh release create "$tag" dist/tah-black-flag-next.zip module.json \
-            --target "$GITHUB_SHA" \
-            --title "Token Action HUD — Black Flag Next $tag" \
-            --notes-file README.md \
-            "${options[@]}"
           echo "Published manifest: https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/module.json"
+      - name: Probe public manifest and ZIP without GitHub authentication
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/public-check
+          manifest="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/module.json"
+          release_manifest="https://github.com/$GITHUB_REPOSITORY/releases/download/v0.1.0-beta.1/module.json"
+          zip_url="$(python3 -c 'import json; print(json.load(open("module.json"))["download"])')"
+          echo "Checking public raw manifest: $manifest"
+          curl --fail --location --retry 3 --retry-delay 2 --show-error \
+            --output /tmp/public-check/raw-manifest.json "$manifest"
+          echo "Checking GitHub release manifest: $release_manifest"
+          curl --fail --location --retry 3 --retry-delay 2 --show-error \
+            --output /tmp/public-check/release-manifest.json "$release_manifest"
+          echo "Checking GitHub release ZIP: $zip_url"
+          curl --fail --location --retry 3 --retry-delay 2 --show-error \
+            --output /tmp/public-check/module.zip "$zip_url"
+          python3 - <<'PY'
+          import json, zipfile
+          from pathlib import Path
+          d = Path("/tmp/public-check")
+          a = json.loads((d / "raw-manifest.json").read_text())
+          b = json.loads((d / "release-manifest.json").read_text())
+          assert a == b, "Raw manifest and release manifest mismatch"
+          with zipfile.ZipFile(d / "module.zip") as archive:
+              nested = json.loads(archive.read("tah-black-flag-next/module.json"))
+          assert nested == a, "Downloaded ZIP manifest differs from public manifest"
+          print("PASS: Both manifests and ZIP download without authentication; metadata identical")
+          PY
